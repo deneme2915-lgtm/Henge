@@ -6,10 +6,16 @@ struct MacSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var mac: VirtualMac
     @State private var confirmDelete = false
+    @State private var confirmExpandGB: Int?
+    @State private var storageError: String?
     @State private var movingExport = false
     @AppStorage("henge.cpus") private var cpus = 4
 
     init(mac: VirtualMac) { _mac = State(initialValue: mac) }
+
+    private var expandChoices: [Int] {
+        Device.storageChoices.filter { (Int64($0) << 30) > mac.diskBytes }
+    }
 
     var body: some View {
         ScrollView {
@@ -109,13 +115,37 @@ struct MacSettingsView: View {
                 }
 
                 DeskHeading("Storage")
-                VStack(spacing: 11) {
+                VStack(alignment: .leading, spacing: 11) {
                     HStack {
                         Text("\(ByteText.string(UInt64(max(mac.bytesUsed, 0)))) used").font(.system(size: 16))
                         Spacer()
                         Text("of \(ByteText.string(UInt64(max(mac.diskBytes, 0))))").font(.system(size: 16)).foregroundStyle(Desk.dim)
                     }
                     DeskBar(fraction: Double(mac.bytesUsed) / Double(max(mac.diskBytes, 1)))
+                    if !expandChoices.isEmpty {
+                        divider
+                        Menu {
+                            ForEach(expandChoices, id: \.self) { gb in
+                                Button(Device.storageLabel(gb)) { confirmExpandGB = gb }
+                            }
+                        } label: {
+                            HStack {
+                                Text("Expand Storage").font(.system(size: 16)).foregroundStyle(Desk.accentLight)
+                                Spacer()
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Desk.accentLight)
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(machines.exporting != nil || machines.importing != nil)
+                        Text("Storage can be expanded, not shrunk. After expanding, run \"diskutil repairDisk disk0\" and \"diskutil apfs resizeContainer disk0s2 0\" in macOS Terminal so macOS uses the extra space.")
+                            .font(.system(size: 13)).foregroundStyle(Desk.dim)
+                    }
+                    if let storageError {
+                        Text(storageError).font(.system(size: 13)).foregroundStyle(Desk.bad)
+                    }
                 }
                 .padding(17)
                 .deskCard()
@@ -144,6 +174,25 @@ struct MacSettingsView: View {
             }
         } message: {
             Text("Its disk is removed from this \(Device.name).")
+        }
+        .confirmationDialog(
+            confirmExpandGB.map { "Expand \(mac.name)'s storage to \(Device.storageLabel($0))?" } ?? "Expand storage?",
+            isPresented: Binding(get: { confirmExpandGB != nil }, set: { if !$0 { confirmExpandGB = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let gb = confirmExpandGB {
+                Button("Expand to \(Device.storageLabel(gb))") {
+                    do {
+                        mac = try machines.expandDisk(mac, to: Int64(gb) << 30)
+                        storageError = nil
+                    } catch {
+                        storageError = error.localizedDescription
+                    }
+                    confirmExpandGB = nil
+                }
+            }
+        } message: {
+            Text("This grows the sparse virtual disk and clears any saved Instant Resume state. Shrinking later is not possible.")
         }
     }
 

@@ -58,6 +58,7 @@ private struct MachineFile: Codable {
     var ecid: UInt64
     var seed: UInt64?
     var ramMB: Int?
+    var diskBytes: Int64?
 }
 
 @MainActor
@@ -121,8 +122,12 @@ final class Machines: ObservableObject {
             if fm.fileExists(atPath: marker.path), let data = try? Data(contentsOf: item.appendingPathComponent("machine.json")),
                let info = try? JSONDecoder().decode(MachineFile.self, from: data),
                fm.fileExists(atPath: item.appendingPathComponent("disk.img").path) {
+                let diskPath = item.appendingPathComponent("disk.img").path
+                let diskBytes = (try? fm.attributesOfItem(atPath: diskPath)[.size] as? Int64)
+                    ?? info.diskBytes
+                    ?? (Int64(Device.defaultStorageGB) << 30)
                 var mac = VirtualMac(id: id, name: info.name ?? "Mac", ecid: info.ecid, seed: info.seed ?? 0,
-                                     ramMB: info.ramMB ?? Device.suggestedRAMGB * 1024, diskBytes: 64 << 30)
+                                     ramMB: info.ramMB ?? Device.suggestedRAMGB * 1024, diskBytes: diskBytes)
                 let os = (try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 mac.osName = os.isEmpty ? nil : os
                 (mac.screenWidth, mac.screenHeight) = Device.fittingScreen
@@ -253,7 +258,7 @@ final class Machines: ObservableObject {
         do {
             try fm.copyItem(at: mac.rom, to: partial.appendingPathComponent("AVPBooter.vmapple2.bin"))
             try fm.copyItem(at: mac.aux, to: partial.appendingPathComponent("auxiliary.bin"))
-            let info: [String: Any] = ["name": mac.name, "ecid": mac.ecid, "seed": mac.seed, "ramMB": mac.ramMB]
+            let info: [String: Any] = ["name": mac.name, "ecid": mac.ecid, "seed": mac.seed, "ramMB": mac.ramMB, "diskBytes": mac.diskBytes]
             try JSONSerialization.data(withJSONObject: info).write(to: partial.appendingPathComponent("machine.json"))
             let source = mac.disk.path, target = partial.appendingPathComponent(Self.packedDisk).path
             let ok = await Task.detached { () -> Bool in
@@ -283,6 +288,39 @@ final class Machines: ObservableObject {
         guard let i = all.firstIndex(where: { $0.id == mac.id }) else { return }
         all[i] = mac
         save()
+    }
+
+    /// Grows a stopped Mac's sparse disk image to a larger size. Shrinking is never allowed
+    /// because truncating an APFS container corrupts the guest filesystem.
+    func expandDisk(_ mac: VirtualMac, to newDiskBytes: Int64) throws -> VirtualMac {
+        let vmState = henge_vm_state()
+        guard vmState == 0 || vmState == 2 else {
+            throw message("Stop this Mac before expanding its storage.")
+        }
+        guard exporting == nil, importing == nil else {
+            throw message("Wait for the current import or export to finish before expanding storage.")
+        }
+        guard newDiskBytes > 0, newDiskBytes % 512 == 0 else {
+            throw message("The new storage size must be sector-aligned.")
+        }
+        let attrs = try FileManager.default.attributesOfItem(atPath: mac.disk.path)
+        let actualBytes = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        guard actualBytes > 0, newDiskBytes > max(mac.diskBytes, actualBytes) else {
+            throw message("The new storage size must be larger than the current disk.")
+        }
+        let h = try FileHandle(forUpdating: mac.disk)
+        defer { try? h.close() }
+        try h.truncate(atOffset: UInt64(newDiskBytes))
+        InstantResume.discard(for: mac)
+        var updated = mac
+        updated.diskBytes = newDiskBytes
+        update(updated)
+        let info: [String: Any] = ["name": updated.name, "ecid": updated.ecid, "seed": updated.seed, "ramMB": updated.ramMB, "diskBytes": updated.diskBytes]
+        if let data = try? JSONSerialization.data(withJSONObject: info) {
+            try? data.write(to: updated.directory.appendingPathComponent("machine.json"), options: .atomic)
+        }
+        HengeLog.log("machines", "expanded \(updated.name) disk from \(actualBytes >> 30) GB to \(newDiskBytes >> 30) GB")
+        return updated
     }
 
     func delete(_ id: UUID) {

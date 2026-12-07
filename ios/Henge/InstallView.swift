@@ -9,6 +9,7 @@ struct InstallView: View {
     @State private var release = MacOSRelease.all.first(where: Installer.haveImage) ?? MacOSRelease.recommended
     @State private var name = "Mac"
     @State private var ramGB = Device.suggestedRAMGB
+    @State private var diskGB = Device.defaultStorageGB
     @State private var deleteAfter = false
     @State private var refresh = 0 // redraws the list when a download is deleted
     @State private var details = false
@@ -111,6 +112,33 @@ struct InstallView: View {
                     .padding(.bottom, 10)
             }
             Rectangle().fill(Desk.hairline).frame(height: 0.5)
+            Stepper(
+                onIncrement: {
+                    if let i = Device.storageChoices.firstIndex(of: diskGB), i + 1 < Device.storageChoices.count {
+                        diskGB = Device.storageChoices[i + 1]
+                    }
+                },
+                onDecrement: {
+                    if let i = Device.storageChoices.firstIndex(of: diskGB), i > 0 {
+                        diskGB = Device.storageChoices[i - 1]
+                    }
+                }
+            ) {
+                HStack {
+                    Text("Storage").font(.system(size: 16))
+                    Spacer()
+                    Text(Device.storageLabel(diskGB)).font(.system(size: 16, weight: .semibold))
+                }
+            }
+            .padding(.horizontal, 17)
+            .padding(.vertical, 10)
+            Text(Device.storageNote(diskGB))
+                .font(.system(size: 13))
+                .foregroundStyle(Desk.dim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 17)
+                .padding(.bottom, 10)
+            Rectangle().fill(Desk.hairline).frame(height: 0.5)
             Toggle("Delete the download after", isOn: $deleteAfter)
                 .font(.system(size: 16))
                 .padding(.horizontal, 17)
@@ -119,7 +147,7 @@ struct InstallView: View {
         .deskCard()
 
         Button(Installer.haveImage(release) ? "Install" : "Download and Install") {
-            installer.start(release, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus, keepImage: !deleteAfter)
+            installer.start(release, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, diskBytes: Int64(diskGB) << 30, cpus: cpus, keepImage: !deleteAfter)
         }
         .buttonStyle(DeskButtonStyle(enabled: jitReady && !Device.chipTooOld))
         .disabled(!jitReady || Device.chipTooOld)

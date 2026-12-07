@@ -52,6 +52,21 @@ enum Device {
         return nil
     }
 
+    /// The choices for a Mac's virtual disk, in GB.
+    static let defaultStorageGB = 64
+    static let storageChoices = [32, 48, 64, 96, 128, 192, 256, 384, 512, 1024]
+
+    static func storageLabel(_ gb: Int) -> String {
+        gb >= 1024 && gb % 1024 == 0 ? "\(gb / 1024) TB" : "\(gb) GB"
+    }
+
+    static func storageNote(_ gb: Int) -> String {
+        if gb < 48 {
+            return "macOS takes about 25 GB on its own, leaving little free space for apps and updates."
+        }
+        return "Sparse disk: space on this \(name) is only used as macOS writes files, up to \(storageLabel(gb))."
+    }
+
     /// The virtual CPU offers Armv8.5 instructions (core/sysreg.c), and macOS uses them. They run as
     /// they are, so the chip needs them too: A14, M1 and later, which is iPhone13,x and iPad13,x up.
     static let chipTooOld: Bool = {
